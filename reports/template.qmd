@@ -1,0 +1,11 @@
+---
+title: "Relatório Estatístico — Jogador da NHL"
+author: "Gabriel Sanábio Mazzetti Affonso"
+date: today
+format: pdf
+---
+
+```{r setup, include=FALSE}
+library(jsonlite)
+library(ggplot2)
+dados <- fromJSON("python/dados_jogador.json")

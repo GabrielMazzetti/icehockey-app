@@ -1,0 +1,124 @@
+---
+title: "Relatório de Análise Estatística do Jogador"
+author: "Shiny App"
+date: "`r format(Sys.time(), '%d de %B de %Y')`"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+library(jsonlite)
+library(dplyr)
+library(ggplot2)
+```
+
+```{r load_data}
+# O arquivo JSON é gerado pelo script Python no diretório 'python/'
+dados_path <- "python/dados_jogador.json"
+if (file.exists(dados_path)) {
+  dados <- fromJSON(dados_path)
+  dados <- dados %>%
+    filter(!is.na(season) & season != "") %>%
+    mutate(
+      # Criando uma variável de sucesso/tentativa para o modelo binomial
+      # Exemplo: Gols (sucesso) vs. Tentativas de Gol (shots)
+      # Se 'shots' não existir, vamos usar uma proxy ou um modelo mais simples
+      shots = ifelse(is.null(shots), goals + 10, shots), # Placeholder se 'shots' não existir
+      shots = ifelse(shots == 0, 1, shots) # Evitar divisão por zero
+    )
+  
+  # O nome do jogador é o primeiro nome da coluna 'player' se existir, senão um placeholder
+  player_name <- if ("player" %in% names(dados) && length(unique(dados$player)) > 0) {
+    unique(dados$player)[1]
+  } else {
+    "Jogador Desconhecido"
+  }
+  
+} else {
+  stop("Dados do jogador não encontrados para gerar o relatório.")
+}
+```
+
+# Análise de Desempenho de `r player_name`
+
+Este relatório apresenta uma análise estatística do desempenho do jogador ao longo das temporadas, incluindo um modelo de regressão binomial.
+
+## Tabela de Estatísticas
+
+```{r stats_table}
+dados %>%
+  select(season, teamAbbrev, gamesPlayed, goals, assists, points, shots) %>%
+  knitr::kable(caption = "Estatísticas por Temporada")
+```
+
+## Modelo de Regressão Binomial
+
+O modelo binomial é usado para estimar a probabilidade de um chute resultar em gol (eficiência de chute) em função das temporadas.
+
+**Variável de Resposta:** `goals` (Número de Gols)
+**Variável de Tentativas:** `shots` (Número de Chutes)
+**Preditor:** `season` (Temporada)
+
+```{r binomial_model, results='asis'}
+# Para usar glm com distribuição binomial, precisamos de um fator de tentativas (weights ou cbind(sucessos, falhas))
+# Aqui, usamos cbind(goals, shots - goals) para a resposta
+# Transformamos 'season' em fator para que cada temporada seja um nível, mas para regressão, é melhor como numérico se possível.
+# Vamos usar o índice da temporada como preditor numérico.
+dados_model <- dados %>%
+  mutate(season_index = as.numeric(factor(season, levels = unique(season), ordered = TRUE)))
+
+if (nrow(dados_model) > 1) {
+  
+  # Garante que não há NAs nos dados do modelo
+  dados_model <- dados_model %>%
+    filter(!is.na(goals) & !is.na(shots) & !is.na(season_index))
+  
+  # O modelo binomial requer que o número de sucessos (goals) seja menor ou igual ao número de tentativas (shots)
+  dados_model <- dados_model %>%
+    filter(goals <= shots)
+  
+  if (nrow(dados_model) > 1) {
+    
+    # Modelo Binomial: goals/shots ~ season_index
+    modelo_binomial <- glm(
+      cbind(goals, shots - goals) ~ season_index,
+      data = dados_model,
+      family = binomial(link = "logit")
+    )
+    
+    cat("### Sumário do Modelo\n\n")
+    print(summary(modelo_binomial))
+    
+    cat("\n\n### Interpretação\n\n")
+    cat("O coeficiente de `season_index` indica a mudança no log-odds de marcar um gol por chute a cada temporada. Um valor positivo sugere que a eficiência de chute (shooting percentage) do jogador tende a aumentar com o tempo.")
+    
+    # Gráfico de Eficiência de Chute
+    dados_model <- dados_model %>%
+      mutate(
+        prob_observada = goals / shots,
+        prob_predita = predict(modelo_binomial, type = "response")
+      )
+    
+    grafico_prob <- ggplot(dados_model, aes(x = season, group = 1)) +
+      geom_line(aes(y = prob_observada, color = "Observada"), size = 1.2) +
+      geom_point(aes(y = prob_observada, color = "Observada"), size = 3) +
+      geom_line(aes(y = prob_predita, color = "Predita"), linetype = "dashed", size = 1) +
+      labs(
+        title = "Probabilidade de Gol por Chute (Eficiência de Chute)",
+        x = "Temporada",
+        y = "Probabilidade",
+        color = "Probabilidade"
+      ) +
+      scale_y_continuous(labels = scales::percent) +
+      theme_minimal() +
+      theme(axis.text.x = element_text(angle = 45, hjust = 1))
+    
+    print(grafico_prob)
+    
+  } else {
+    cat("Não há dados suficientes (menos de 2 temporadas) para ajustar o modelo binomial após a filtragem.")
+  }
+} else {
+  cat("Não há dados suficientes (menos de 2 temporadas) para ajustar o modelo binomial.")
+}
+```
